@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const context = vm.createContext({ Phaser: { Scene: class {} }, TS: 32,
-  BLOCKING: new Set([1]), Math, Set, Map });
+  BLOCKING: new Set([1]), px: x => x * 32 + 16, py: y => y * 32 + 30, Math, Set, Map });
 for (const file of ['js/core/spatialHash.js', 'js/scenes/World.js']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context);
 }
@@ -93,6 +93,9 @@ test('NPC movement, scripted placement, follow toggling and collider removal', a
   assert.equal(scene.canStand(400, 200), true);
   await scene.ev.follow({ on: false });
   assert.equal(scene.canStand(400, 200), false);
+  await scene.ev.place({ who: 'sib', to: [20, 20] });
+  assert.equal(scene.canStand(400, 200), true);
+  assert.equal(scene.canStand(656, 670), false);
   assert.equal(scene.canStand(315, 300), false);
   scene.removeCollider(gate);
   scene.removeCollider(gate);
