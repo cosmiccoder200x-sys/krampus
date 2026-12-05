@@ -21,6 +21,8 @@ class WorldScene extends Phaser.Scene {
     // ground
     this.tm = this.make.tilemap({ data: this.renderGrid(M), tileWidth: TS, tileHeight: TS });
     this.layer = this.tm.createLayer(0, this.tm.addTilesetImage('tileset', 'tileset', TS, TS, 0, 0), 0, 0).setDepth(-10);
+    this.staticCollision = new SpatialHash(TS * 2);
+    this.npcCollision = new SpatialHash(TS * 2);
     this.buildProps(); this.buildObjects(); if (!M.indoor) this.buildDecals();
 
     // actors
@@ -53,7 +55,7 @@ class WorldScene extends Phaser.Scene {
     this.onClosed = () => this.refreshGear(); this.onQuit = () => { this.aborted = true; this.scene.start('Title'); };
     this.onLoaded = () => { this.aborted = true; this.scene.restart({ map: Game.S.map, resume: true }); };
     document.addEventListener('krampus-menu-closed', this.onClosed); document.addEventListener('krampus-quit', this.onQuit); document.addEventListener('krampus-loaded', this.onLoaded);
-    this.events.once('shutdown', () => { document.removeEventListener('krampus-menu-closed', this.onClosed); document.removeEventListener('krampus-quit', this.onQuit); document.removeEventListener('krampus-loaded', this.onLoaded); });
+    this.events.once('shutdown', () => { this.staticCollision.clear(); this.npcCollision.clear(); document.removeEventListener('krampus-menu-closed', this.onClosed); document.removeEventListener('krampus-quit', this.onQuit); document.removeEventListener('krampus-loaded', this.onLoaded); });
 
     this.defineEvents(); this.refreshGear(); this.grace = this.time.now + 2500;
     Music.play(M.music); Ambient.level(M.ambient || 0);
@@ -93,7 +95,7 @@ class WorldScene extends Phaser.Scene {
       if (!ice && !SN.has(t)) continue;
       if (v > (ice ? 0.10 : t === T.PATH ? 0.04 : 0.075)) continue;
       const cx = x * TS + 6 + jx * (TS - 12), cy = y * TS + 8 + jy * (TS - 14);
-      if (!this.canStand(cx, cy + 3, false, 5) || this.rects.some(q => cx > q.x0 - 6 && cx < q.x1 + 6 && cy > q.y0 - 6 && cy < q.y1 + 6)) continue;
+      if (!this.canStand(cx, cy + 3, false, 5) || [...this.staticCollision.query(cx - 6, cy - 6, cx + 6, cy + 6)].some(q => cx > q.x0 - 6 && cx < q.x1 + 6 && cy > q.y0 - 6 && cy < q.y1 + 6)) continue;
       const k = ice ? 'decal_ice' : t === T.PATH ? ['decal_0', 'decal_1', 'decal_3'][Math.floor(v2 * 3)] : ['decal_0', 'decal_1', 'decal_2', 'decal_2', 'decal_3', 'decal_4'][Math.floor(v2 * 6)];
       const d = this.add.image(cx, cy, k).setDepth(-9).setAlpha(ice ? 0.55 : 0.85 - v3 * 0.2); if (!ice && v3 > 0.5 && k !== 'decal_4') d.setFlipX(true); this.decals.push(d);
     }
@@ -104,7 +106,7 @@ class WorldScene extends Phaser.Scene {
     for (const p of this.M.props) {
       const s = this.add.image(p.x, p.y, 'p_' + p.k).setOrigin(0.5, 1).setDepth(p.below ? -5 : p.front ? p.y + 5000 : p.y); if (p.tint) s.setTint(p.tint); if (p.hidden) s.setVisible(false);
       p.spr = s; if (p.id) this.propById[p.id] = p;
-      if (p.foot) { p.rect = { x0: p.x - p.foot[0] / 2, x1: p.x + p.foot[0] / 2, y0: p.y - p.foot[1], y1: p.y }; this.rects.push(p.rect); }
+      if (p.foot) { p.rect = { x0: p.x - p.foot[0] / 2, x1: p.x + p.foot[0] / 2, y0: p.y - p.foot[1], y1: p.y }; this.rects.push(p.rect); this.staticCollision.set(p.rect, p.rect.x0, p.rect.y0, p.rect.x1, p.rect.y1); }
     }
   }
   buildObjects() {
@@ -129,7 +131,7 @@ class WorldScene extends Phaser.Scene {
       a.qm = this.add.text(x, y - 52, '', { fontFamily: FONT_UI, fontSize: '20px', fontStyle: 'bold', color: '#ffd24a', stroke: '#000', strokeThickness: 4 }).setOrigin(0.5, 1).setDepth(4500).setVisible(false);
       a.idleSince = 0; a.idleEmote = ['…', '♪', '❄'][Math.floor(Math.random() * 3)];
       a.idleFx = this.add.text(x, y - 58, '…', { fontFamily: FONT_UI, fontSize: '13px', fontStyle: 'bold', color: '#293344', backgroundColor: '#f4ead2', padding: { x: 5, y: 2 }, stroke: '#392a2c', strokeThickness: 2 }).setOrigin(0.5, 1).setDepth(4501).setVisible(false).setResolution(4);
-      this.npcs.push(a);
+      this.npcs.push(a); this.syncNpcCollision(a);
     }
     this.markT = 0;
   }
@@ -201,12 +203,25 @@ class WorldScene extends Phaser.Scene {
     return g;
   }
   tileBlocked(tx, ty) { const M = this.M; return tx < 0 || ty < 0 || tx >= M.w || ty >= M.h || BLOCKING.has(M.grid[ty][tx]); }
+  // NPC footprints use the original centre-based rule, not the player's radius.
+  syncNpcCollision(n) {
+    if (!n.def) return;
+    if (n.follow) { this.npcCollision.remove(n); return; }
+    const half = n.big ? 24 : 9;
+    this.npcCollision.set(n, n.x - half, n.y - 5, n.x + half, n.y + 5);
+  }
+  removeCollider(rect) {
+    const i = this.rects.indexOf(rect);
+    if (i < 0) return;
+    this.rects.splice(i, 1);
+    this.staticCollision.remove(rect);
+  }
   canStand(x, y, withNpc = true, r = 4) {
     const x0 = x - r, x1 = x + r, y0 = y - 4, y1 = y;
     if (this.tileBlocked(Math.floor(x0 / TS), Math.floor((y1 - 1) / TS)) || this.tileBlocked(Math.floor(x1 / TS), Math.floor((y1 - 1) / TS)) ||
         this.tileBlocked(Math.floor(x0 / TS), Math.floor(y0 / TS)) || this.tileBlocked(Math.floor(x1 / TS), Math.floor(y0 / TS))) return false;
-    for (const q of this.rects) if (x1 > q.x0 && x0 < q.x1 && y1 > q.y0 && y0 < q.y1) return false;
-    if (withNpc) for (const n of this.npcs) if (n.def && !n.follow && Math.abs(x - n.x) < (n.big ? 24 : 9) && Math.abs(y - n.y) < 5) return false;
+    for (const q of this.staticCollision.query(x0, y0, x1, y1)) if (x1 > q.x0 && x0 < q.x1 && y1 > q.y0 && y0 < q.y1) return false;
+    if (withNpc) for (const n of this.npcCollision.query(x, y, x, y)) if (n.def && !n.follow && Math.abs(x - n.x) < (n.big ? 24 : 9) && Math.abs(y - n.y) < 5) return false;
     return true;
   }
 
@@ -223,7 +238,7 @@ class WorldScene extends Phaser.Scene {
     if (d < 1.5) { this.setMoving(a, a.dir, false); return true; }
     const s = Math.min(d, speed * dt), nx = a.x + dx / d * s, ny = a.y + dy / d * s;
     if (collide && !this.canStand(nx, ny, false, 4)) { this.setMoving(a, a.dir, false); return 'blocked'; }
-    a.x = nx; a.y = ny; this.setMoving(a, Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'up' : 'down'), true); if (!a.sheet && Math.abs(dx) > 1) a.spr.setFlipX(dx < 0);
+    a.x = nx; a.y = ny; this.syncNpcCollision(a); this.setMoving(a, Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'up' : 'down'), true); if (!a.sheet && Math.abs(dx) > 1) a.spr.setFlipX(dx < 0);
     a.spr.setPosition(a.x, a.y).setDepth(a.y); return false;
   }
   getActor(id) {
@@ -301,7 +316,7 @@ class WorldScene extends Phaser.Scene {
     const interact = J(k.E) | J(k.SPACE) | J(k.ENTER), menuKey = J(k.ESC) | J(k.I) | J(k.TAB), phoneKey = J(k.P);
     Game.S.playtime += dt;
     this.updateMovers(dt); this.updateNpcs(time, dt); this.syncHat(); this.updateMarkers();
-    if (this.carry) { const c = this.carry, fx = c.by.spr.flipX ? -9 : 9; c.a.x = c.by.x + fx; c.a.y = c.by.y - 2; c.a.spr.setPosition(c.a.x, c.by.y - 24).setAngle(c.by.spr.flipX ? -80 : 80).setDepth(c.by.y + 1); }
+    if (this.carry) { const c = this.carry, fx = c.by.spr.flipX ? -9 : 9; c.a.x = c.by.x + fx; c.a.y = c.by.y - 2; this.syncNpcCollision(c.a); c.a.spr.setPosition(c.a.x, c.by.y - 24).setAngle(c.by.spr.flipX ? -80 : 80).setDepth(c.by.y + 1); }
     this.applyCamera(false, delta * devRate);
     if (this.snow) this.snow.setPosition(this.vx - 40, this.vy - 6);
     if (this.dark) this.drawDark(time);
@@ -464,22 +479,22 @@ class WorldScene extends Phaser.Scene {
       equipLantern: async () => { Game.equip('old_lantern'); },
       xp: async a => { const lv = Game.addXp(a.n); this.ui.toast(`+${a.n} XP`); lv.forEach(m => this.ui.toast(m)); },
       glow: async a => { const p = this.propById[a.id]; if (p && this.addGlow) this.addGlow(p.x, p.y - 30, 0.7, 0xffc060, 0.6, true); },
-      takeProp: async a => { const p = this.propById[a.id]; if (!p) return; if (p.spr) this.tweens.add({ targets: p.spr, alpha: 0, y: p.y - 10, duration: 350, onComplete: () => p.spr.destroy() }); if (p.rect) this.rects = this.rects.filter(r => r !== p.rect); this.M.objects = this.M.objects.filter(o => o.prop !== p); },
+      takeProp: async a => { const p = this.propById[a.id]; if (!p) return; if (p.spr) this.tweens.add({ targets: p.spr, alpha: 0, y: p.y - 10, duration: 350, onComplete: () => p.spr.destroy() }); if (p.rect) this.removeCollider(p.rect); this.M.objects = this.M.objects.filter(o => o.prop !== p); },
       goto: async a => { this.aborted = true; this.ui.reset(); this.cameras.main.fadeOut(350); await this.wait(380); this.scene.start('World', { map: a.map, spawn: a.spawn }); await new Promise(() => {}); },
       // --- staging
       walk: async a => { const act = A(a.who); if (!act) return; let path = a.path; if (a.near === 'player') path = [[Math.floor(this.player.x / TS) + 1, Math.floor((this.player.y - 1) / TS)]]; await this.walkPath(act, path, a.speed || (a.who === 'player' ? 58 : 46)); },
       walkTogether: async a => { await Promise.all([this.ev.walk({ who: 'player', path: a.path, speed: a.speed }), this.ev.walk({ who: 'sib', path: a.path.map(([x, y]) => [x + (a.off || 1), y]), speed: a.speed })]); },
       face: async a => { const act = A(a.who); if (act) this.face(act, a.dir); },
-      place: async a => { const act = A(a.who); if (!act) return; act.x = px(a.to[0]); act.y = py(a.to[1]); act.spr.setPosition(act.x, act.y).setDepth(act.y); if (a.dir) this.face(act, a.dir); if (act === this.player) { this.hist = []; this.cx = act.x; this.cy = act.y; } },
+      place: async a => { const act = A(a.who); if (!act) return; act.x = px(a.to[0]); act.y = py(a.to[1]); this.syncNpcCollision(act); act.spr.setPosition(act.x, act.y).setDepth(act.y); if (a.dir) this.face(act, a.dir); if (act === this.player) { this.hist = []; this.cx = act.x; this.cy = act.y; } },
       cam: async a => { this.camOn = a.on === 'player' ? null : a.on === 'sib' ? this.getActor('sib') : (typeof a.on === 'string' ? (this.getActor(a.on) || (this.M.anchors[a.on] ? this.M.anchors[a.on] : null)) : a.on); if (a.zoom) this.zoomGoal = Math.max(1, Math.round(this.base * a.zoom / 2)); await this.wait(a.ms || 600); },
       prop: async a => { const p = this.propById[a.id]; if (!p) return; p.spr.setVisible(!!a.show); if (a.tint) p.spr.setTint(a.tint); else p.spr.clearTint(); },
-      follow: async a => { const n = A('sib'); if (n) n.follow = !!a.on; },
+      follow: async a => { const n = A('sib'); if (n) { n.follow = !!a.on; this.syncNpcCollision(n); } },
       sfxAt: async a => { Sfx[a.name] && Sfx[a.name](); },
       caption: async a => { await this.ui.caption(a.text, a.ms || 2200); },
       // --- plot
       openGate: async () => {
         Sfx.creak(); this.cameras.main.shake(500, 0.004); const g = this.propById.gate;
-        if (g) { g.spr.destroy(); this.rects.splice(this.rects.indexOf(g.rect), 1); } await this.wait(700);
+        if (g) { g.spr.destroy(); this.removeCollider(g.rect); } await this.wait(700);
       },
       // ---- the abduction, staged in the top-down world
       sleep: async () => {
@@ -513,7 +528,7 @@ class WorldScene extends Phaser.Scene {
       },
       krampusEyes: async () => { if (this.kr) this.kr.eyes.setPosition(this.kr.x, this.kr.y - 52); },
       grab: async () => {
-        const s = this.getActor('sib'), k = this.kr; s.x = px(6); s.y = py(10) - 2; s.spr.setVisible(true).setPosition(s.x, s.y).setDepth(k.y + 1); this.face(s, 'up');
+        const s = this.getActor('sib'), k = this.kr; s.x = px(6); s.y = py(10) - 2; this.syncNpcCollision(s); s.spr.setVisible(true).setPosition(s.x, s.y).setDepth(k.y + 1); this.face(s, 'up');
         this.cameras.main.shake(350, 0.012); Sfx.roar(); this.tweens.add({ targets: k.spr, scaleY: 1.18, duration: 380, yoyo: true });
         await this.wait(500); this.tweens.add({ targets: s.spr, y: s.y - 24, angle: 80, duration: 650 }); await this.wait(750); this.carry = { a: s, by: k };
       },
