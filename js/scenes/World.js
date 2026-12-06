@@ -21,8 +21,7 @@ class WorldScene extends Phaser.Scene {
     // ground
     this.tm = this.make.tilemap({ data: this.renderGrid(M), tileWidth: TS, tileHeight: TS });
     this.layer = this.tm.createLayer(0, this.tm.addTilesetImage('tileset', 'tileset', TS, TS, 0, 0), 0, 0).setDepth(-10);
-    this.staticCollision = new SpatialHash(TS * 2);
-    this.npcCollision = new SpatialHash(TS * 2);
+    this.initCollisionIndexes();
     this.buildProps(); this.buildObjects(); if (!M.indoor) this.buildDecals();
 
     // actors
@@ -55,7 +54,7 @@ class WorldScene extends Phaser.Scene {
     this.onClosed = () => this.refreshGear(); this.onQuit = () => { this.aborted = true; this.scene.start('Title'); };
     this.onLoaded = () => { this.aborted = true; this.scene.restart({ map: Game.S.map, resume: true }); };
     document.addEventListener('krampus-menu-closed', this.onClosed); document.addEventListener('krampus-quit', this.onQuit); document.addEventListener('krampus-loaded', this.onLoaded);
-    this.events.once('shutdown', () => { this.staticCollision.clear(); this.npcCollision.clear(); document.removeEventListener('krampus-menu-closed', this.onClosed); document.removeEventListener('krampus-quit', this.onQuit); document.removeEventListener('krampus-loaded', this.onLoaded); });
+    this.events.once('shutdown', () => { document.removeEventListener('krampus-menu-closed', this.onClosed); document.removeEventListener('krampus-quit', this.onQuit); document.removeEventListener('krampus-loaded', this.onLoaded); });
 
     this.defineEvents(); this.refreshGear(); this.grace = this.time.now + 2500;
     Music.play(M.music); Ambient.level(M.ambient || 0);
@@ -203,6 +202,14 @@ class WorldScene extends Phaser.Scene {
     return g;
   }
   tileBlocked(tx, ty) { const M = this.M; return tx < 0 || ty < 0 || tx >= M.w || ty >= M.h || BLOCKING.has(M.grid[ty][tx]); }
+  // A fresh index belongs to each map instance, including scene restarts.
+  initCollisionIndexes(cellSize = TS * 2) {
+    const statics = new SpatialHash(cellSize), npcs = new SpatialHash(cellSize);
+    this.staticCollision = statics;
+    this.npcCollision = npcs;
+    this.events.once('shutdown', () => { statics.clear(); npcs.clear(); });
+  }
+
   // NPC footprints use the original centre-based rule, not the player's radius.
   syncNpcCollision(n) {
     if (!n.def) return;
